@@ -23,6 +23,17 @@ def test_get_tracks_returns_parsed_list():
     assert result[0]["name"] == "Vocal"
 
 
+def test_get_tracks_returns_multiline_audacity_json():
+    conn = make_conn(
+        '[\n'
+        '  { "name":"Vocal", "kind":"wave", "start":0, "end":5.2 }\n'
+        ']\n'
+        'BatchCommand finished: OK'
+    )
+    result = get_tracks(conn)
+    assert result == [{"name": "Vocal", "kind": "wave", "start": 0, "end": 5.2}]
+
+
 def test_get_tracks_returns_empty_list_when_no_tracks():
     conn = make_conn("BatchCommand finished: OK")
     result = get_tracks(conn)

@@ -15,6 +15,7 @@ Windows pipes are at fixed paths:
 
 import glob
 import logging
+import os
 import platform
 
 logger = logging.getLogger(__name__)
@@ -53,8 +54,16 @@ class AudacityConnection:
         except ConnectionError:
             raise  # let caller see the "mod-script-pipe not enabled" message
         try:
-            self._to_pipe   = open(to_path,   "w", encoding="utf-8")
-            self._from_pipe = open(from_path,  "r", encoding="utf-8")
+            if platform.system() == "Windows":
+                # Windows named pipes require low-level opening with binary flags
+                # and unbuffered mode (buffering=0) to prevent Errno 22 and read-ahead blocking.
+                to_fd   = os.open(to_path,   os.O_WRONLY | os.O_BINARY)
+                from_fd = os.open(from_path, os.O_RDONLY | os.O_BINARY)
+                self._to_pipe   = os.fdopen(to_fd,   "wb", buffering=0)
+                self._from_pipe = os.fdopen(from_fd, "rb", buffering=0)
+            else:
+                self._to_pipe   = open(to_path,   "w", encoding="utf-8")
+                self._from_pipe = open(from_path,  "r", encoding="utf-8")
             self._connected = True
             logger.info("Connected to Audacity pipes.")
             return True
@@ -82,7 +91,12 @@ class AudacityConnection:
             raise RuntimeError("Not connected. Call connect() first.")
 
         logger.debug("→ %s", command)
-        self._to_pipe.write(command + "\n")
+        # Try writing as string first (works for text streams and mock objects).
+        # Fall back to bytes if the stream is binary (e.g. on Windows).
+        try:
+            self._to_pipe.write(command + "\n")
+        except TypeError:
+            self._to_pipe.write((command + "\n").encode("utf-8"))
         self._to_pipe.flush()
 
         response = self._read_response()
@@ -95,10 +109,32 @@ class AudacityConnection:
 
     def _read_response(self) -> str:
         """Read characters from the from-pipe until the double-newline sentinel."""
-        buf = ""
-        while not buf.endswith("\n\n"):
+        ch1 = self._from_pipe.read(1)
+        if not ch1:
+            raise RuntimeError("Audacity pipe closed before response was complete.")
+
+        is_binary = isinstance(ch1, bytes)
+        buf = bytearray(ch1) if is_binary else [ch1]
+
+        while True:
+            if is_binary:
+                if len(buf) >= 2 and buf[-2:] == b"\n\n":
+                    break
+                if len(buf) >= 4 and buf[-4:] == b"\r\n\r\n":
+                    break
+            else:
+                if len(buf) >= 2 and buf[-2] == "\n" and buf[-1] == "\n":
+                    break
+                if len(buf) >= 4 and buf[-4] == "\r" and buf[-3] == "\n" and buf[-2] == "\r" and buf[-1] == "\n":
+                    break
+
             ch = self._from_pipe.read(1)
             if not ch:
                 raise RuntimeError("Audacity pipe closed before response was complete.")
-            buf += ch
-        return buf
+            
+            if is_binary:
+                buf.extend(ch)
+            else:
+                buf.append(ch)
+
+        return buf.decode("utf-8") if is_binary else "".join(buf)
